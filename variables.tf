@@ -15,323 +15,156 @@ variable "proxmox_insecure" {
   default     = false
 }
 
-variable "proxmox_node" {
-  description = "Proxmox node where the VM is created."
-  type        = string
-}
-
-variable "image_datastore" {
-  description = "Datastore used to download/import the cloud image."
-  type        = string
-  default     = "local"
-}
-
-variable "cloud_image_url" {
-  description = "URL of the Cloud-Init compatible cloud image."
-  type        = string
-}
-
-variable "cloud_image_file_name" {
-  description = "Image file name on Proxmox. For QCOW2 images published as .img, use a final .qcow2 name."
-  type        = string
-}
-
-variable "cloud_image_checksum" {
-  description = "Optional hexadecimal image checksum, without an algorithm prefix. Requires cloud_image_checksum_algorithm."
-  type        = string
-  default     = null
-  nullable    = true
-}
-
-variable "cloud_image_checksum_algorithm" {
-  description = "Checksum algorithm: md5, sha1, sha224, sha256, sha384, or sha512. Required with cloud_image_checksum."
-  type        = string
-  default     = null
-  nullable    = true
-
-  validation {
-    condition = (
-      var.cloud_image_checksum_algorithm == null ||
-      contains(["md5", "sha1", "sha224", "sha256", "sha384", "sha512"], var.cloud_image_checksum_algorithm)
-    )
-    error_message = "cloud_image_checksum_algorithm must be md5, sha1, sha224, sha256, sha384, or sha512."
-  }
-}
-
-variable "cloud_image_overwrite" {
-  description = "If true, re-download the image when the remote or local size changes. If false, performs no checks and never replaces the existing file."
-  type        = bool
-  default     = false
-}
-
-variable "cloud_image_download_timeout" {
-  description = "Download timeout in seconds."
-  type        = number
-  default     = 1800
-}
-
-variable "vm_datastore" {
-  description = "Datastore for the VM disk, Cloud-Init, and optional EFI disk."
-  type        = string
-}
-
-variable "vm_id" {
-  description = "Unique numeric VM ID."
-  type        = number
-}
-
-variable "vm_hostname" {
-  description = "VM short hostname."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$", var.vm_hostname))
-    error_message = "vm_hostname may contain only letters, numbers, and hyphens, and must not start with a hyphen."
-  }
-}
-
-variable "vm_domain" {
-  description = "VM DNS/search domain."
-  type        = string
-}
-
-variable "vm_description" {
-  description = "VM description."
-  type        = string
-  default     = "VM managed by Terraform"
-}
-
-variable "vm_tags" {
-  description = "Proxmox tags assigned to the VM."
-  type        = list(string)
-  default     = ["terraform"]
-}
-
-variable "vm_started" {
-  description = "Start the VM after creation."
-  type        = bool
-  default     = true
-}
-
-variable "vm_stop_on_destroy" {
-  description = "Stop the VM before destruction."
-  type        = bool
-  default     = true
-}
-
-variable "vm_startup_order" {
-  description = "Proxmox boot order."
-  type        = number
-  default     = 3
-}
-
-variable "vm_startup_up_delay" {
-  description = "Boot delay in seconds."
-  type        = number
-  default     = 30
-}
-
-variable "vm_startup_down_delay" {
-  description = "Shutdown delay in seconds."
-  type        = number
-  default     = 30
-}
-
-variable "vm_machine" {
-  description = "QEMU machine type."
-  type        = string
-  default     = "q35"
-}
-
-variable "vm_bios" {
-  description = "Firmware: seabios or ovmf."
-  type        = string
-  default     = "seabios"
-
-  validation {
-    condition     = contains(["seabios", "ovmf"], var.vm_bios)
-    error_message = "vm_bios must be seabios or ovmf."
-  }
-}
-
-variable "vm_operating_system_type" {
-  description = "Proxmox OS type, for example l26 for Linux."
-  type        = string
-  default     = "l26"
-}
-
-variable "vm_cpu_cores" {
-  description = "Cores per socket."
-  type        = number
-  default     = 2
-}
-
-variable "vm_cpu_sockets" {
-  description = "Number of virtual sockets."
-  type        = number
-  default     = 1
-}
-
-variable "vm_cpu_type" {
-  description = "QEMU CPU type."
-  type        = string
-  default     = "x86-64-v2-AES"
-}
-
-variable "vm_memory_mb" {
-  description = "Dedicated RAM in MB."
-  type        = number
-  default     = 2048
-}
-
-variable "vm_memory_balloon_mb" {
-  description = "Minimum ballooning RAM in MB. Use the same value as vm_memory_mb to prevent dynamic ballooning."
-  type        = number
-  default     = 2048
-}
-
-variable "qemu_agent_enabled" {
-  description = "Enable the QEMU Guest Agent on the Proxmox side. Set to true only if the agent is installed and running in the guest."
-  type        = bool
-  default     = false
-}
-
-variable "qemu_agent_timeout" {
-  description = "Maximum wait for the QEMU Guest Agent, for example 15m or 90s."
-  type        = string
-  default     = "15m"
-}
-
-variable "vm_disk_size_gb" {
-  description = "Disk size in GB. Must not be smaller than the imported image size."
-  type        = number
-  default     = 20
-}
-
-variable "vm_disk_interface" {
-  description = "Disk interface, for example virtio0 or scsi0."
-  type        = string
-  default     = "virtio0"
-}
-
-variable "vm_disk_cache" {
-  description = "Disk cache mode, for example none, writeback, writethrough, directsync, or unsafe."
-  type        = string
-  default     = "none"
-}
-
-variable "vm_disk_iothread" {
-  description = "Enable the IO thread on the disk."
-  type        = bool
-  default     = true
-}
-
-variable "vm_disk_discard" {
-  description = "Discard/TRIM mode."
-  type        = string
-  default     = "on"
-}
-
-variable "vm_disk_ssd" {
-  description = "Expose the disk as an SSD. Ignored with the virtio interface: use scsi to enable it."
-  type        = bool
-  default     = false
-}
-
-variable "vm_efi_disk_enabled" {
-  description = "Create an EFI disk. Must be true when vm_bios is ovmf."
-  type        = bool
-  default     = false
-}
-
-variable "network_bridge" {
-  description = "Proxmox bridge."
-  type        = string
-}
-
-variable "network_model" {
-  description = "Virtual network card model."
-  type        = string
-  default     = "virtio"
-}
-
-variable "network_vlan_id" {
-  description = "VLAN tag; null if the network is presented untagged to the VM."
-  type        = number
-  default     = null
-  nullable    = true
-}
-
-variable "network_firewall_enabled" {
-  description = "Enable the Proxmox firewall on the virtual NIC."
-  type        = bool
-  default     = false
-}
-
-variable "vm_ipv4_mode" {
-  description = "IPv4 mode: static or dhcp."
-  type        = string
-  default     = "static"
-
-  validation {
-    condition     = contains(["static", "dhcp"], var.vm_ipv4_mode)
-    error_message = "vm_ipv4_mode must be static or dhcp."
-  }
-}
-
-variable "vm_ipv4_address" {
-  description = "Static IPv4 address without prefix; null with DHCP."
-  type        = string
-  default     = null
-  nullable    = true
-}
-
-variable "vm_ipv4_prefix" {
-  description = "IPv4 CIDR prefix."
-  type        = number
-  default     = 24
-
-  validation {
-    condition     = var.vm_ipv4_prefix >= 1 && var.vm_ipv4_prefix <= 32
-    error_message = "vm_ipv4_prefix must be between 1 and 32."
-  }
-}
-
-variable "vm_ipv4_gateway" {
-  description = "IPv4 gateway; null with DHCP."
-  type        = string
-  default     = null
-  nullable    = true
-}
-
-variable "dns_servers" {
-  description = "VM DNS servers."
-  type        = list(string)
-  default     = []
-}
-
-variable "vm_username" {
-  description = "Administrative user created/configured by Cloud-Init."
-  type        = string
-}
-
 variable "vm_password" {
-  description = "Optional Cloud-Init user password. If null, access uses only the SSH key. Terraform stores it in plain text in the state."
+  description = "Optional Cloud-Init user password shared by all VMs. Terraform stores it in plain text in the state. Set per-VM credentials inside the guest instead if they must differ."
   type        = string
   default     = null
   nullable    = true
   sensitive   = true
 }
 
-variable "ssh_public_key" {
-  description = "Public SSH key contents. If set, it takes precedence over ssh_public_key_path and allows planning without a local file."
-  type        = string
-  default     = null
-  nullable    = true
-}
+variable "vms" {
+  description = "Map of VMs to create. Each entry is fully self-contained: Proxmox node, datastores, image, SSH key, and VM settings. Only the provider endpoint/token and vm_password are shared. The key is the VM name used in state and outputs."
+  type = map(object({
+    proxmox_node = string
+    vm_datastore = string
 
-variable "ssh_public_key_path" {
-  description = "Local path to the SSH public key, used only when ssh_public_key is null."
-  type        = string
-  default     = "~/.ssh/id_ed25519.pub"
+    image_datastore                = string
+    cloud_image_url                = string
+    cloud_image_file_name          = string
+    cloud_image_checksum           = optional(string)
+    cloud_image_checksum_algorithm = optional(string)
+    cloud_image_overwrite          = optional(bool, false)
+    cloud_image_skip_download      = optional(bool, false)
+    cloud_image_download_timeout   = optional(number, 1800)
+
+    vm_id       = number
+    vm_hostname = string
+    vm_domain   = string
+
+    vm_description           = optional(string, "VM managed by Terraform")
+    vm_tags                  = optional(list(string), ["terraform"])
+    vm_started               = optional(bool, true)
+    vm_stop_on_destroy       = optional(bool, true)
+    vm_startup_order         = optional(number, 3)
+    vm_startup_up_delay      = optional(number, 30)
+    vm_startup_down_delay    = optional(number, 30)
+    vm_machine               = optional(string, "q35")
+    vm_bios                  = optional(string, "seabios")
+    vm_efi_disk_enabled      = optional(bool, false)
+    vm_operating_system_type = optional(string, "l26")
+    vm_cpu_cores             = optional(number, 2)
+    vm_cpu_sockets           = optional(number, 1)
+    vm_cpu_type              = optional(string, "x86-64-v2-AES")
+    vm_memory_mb             = optional(number, 2048)
+    vm_memory_balloon_mb     = optional(number, 2048)
+    qemu_agent_enabled       = optional(bool, false)
+    qemu_agent_timeout       = optional(string, "15m")
+    vm_disk_size_gb          = optional(number, 20)
+    vm_disk_interface        = optional(string, "virtio0")
+    vm_disk_cache            = optional(string, "none")
+    vm_disk_iothread         = optional(bool, true)
+    vm_disk_discard          = optional(string, "on")
+    vm_disk_ssd              = optional(bool, false)
+
+    network_bridge           = string
+    network_model            = optional(string, "virtio")
+    network_vlan_id          = optional(number)
+    network_firewall_enabled = optional(bool, false)
+
+    vm_ipv4_mode    = optional(string, "static")
+    vm_ipv4_address = optional(string)
+    vm_ipv4_prefix  = optional(number, 24)
+    vm_ipv4_gateway = optional(string)
+    dns_servers     = optional(list(string), [])
+
+    vm_username         = string
+    vm_adopt_existing   = optional(bool, false)
+    ssh_public_key      = optional(string)
+    ssh_public_key_path = optional(string, "~/.ssh/id_ed25519.pub")
+  }))
+  nullable = false
+
+  validation {
+    condition     = length(var.vms) > 0
+    error_message = "vms must contain at least one VM."
+  }
+
+  validation {
+    condition     = length(distinct([for name, cfg in var.vms : cfg.vm_id])) == length(var.vms)
+    error_message = "vms entries must have unique vm_id values."
+  }
+
+  validation {
+    condition     = length(distinct([for name, cfg in var.vms : cfg.vm_hostname])) == length(var.vms)
+    error_message = "vms entries must have unique vm_hostname values."
+  }
+
+  validation {
+    condition     = alltrue([for name, cfg in var.vms : can(regex("^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$", cfg.vm_hostname))])
+    error_message = "vms vm_hostname may contain only letters, numbers, and hyphens, and must not start with a hyphen."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, cfg in var.vms : (
+        (cfg.vm_ipv4_address == null ? true : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", cfg.vm_ipv4_address)) && can(cidrhost("${cfg.vm_ipv4_address}/32", 0))) &&
+        (cfg.vm_ipv4_gateway == null ? true : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", cfg.vm_ipv4_gateway)) && can(cidrhost("${cfg.vm_ipv4_gateway}/32", 0)))
+      )
+    ])
+    error_message = "vms vm_ipv4_address and vm_ipv4_gateway must be valid IPv4 addresses without a prefix."
+  }
+
+  validation {
+    condition     = alltrue([for name, cfg in var.vms : cfg.vm_ipv4_prefix >= 1 && cfg.vm_ipv4_prefix <= 32])
+    error_message = "vms vm_ipv4_prefix must be between 1 and 32."
+  }
+
+  validation {
+    condition     = alltrue([for name, cfg in var.vms : can(regex("^(ide|sata|scsi|virtio)[0-9]+$", cfg.vm_disk_interface))])
+    error_message = "vms vm_disk_interface must look like scsi0, virtio0, sata0, or ide0."
+  }
+
+  validation {
+    condition     = alltrue([for name, cfg in var.vms : (cfg.cloud_image_checksum == null) == (cfg.cloud_image_checksum_algorithm == null)])
+    error_message = "vms cloud_image_checksum and cloud_image_checksum_algorithm must be set together."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, cfg in var.vms : cfg.cloud_image_checksum_algorithm == null || contains(["md5", "sha1", "sha224", "sha256", "sha384", "sha512"], cfg.cloud_image_checksum_algorithm)
+    ])
+    error_message = "vms cloud_image_checksum_algorithm must be md5, sha1, sha224, sha256, sha384, or sha512."
+  }
+
+  validation {
+    condition     = alltrue([for name, cfg in var.vms : contains(["seabios", "ovmf"], cfg.vm_bios)])
+    error_message = "vms vm_bios must be seabios or ovmf."
+  }
+
+  validation {
+    condition     = alltrue([for name, cfg in var.vms : contains(["static", "dhcp"], cfg.vm_ipv4_mode)])
+    error_message = "vms vm_ipv4_mode must be static or dhcp."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, cfg in var.vms : alltrue([
+        for other, ocfg in var.vms : (
+          name == other ||
+          cfg.proxmox_node != ocfg.proxmox_node ||
+          cfg.image_datastore != ocfg.image_datastore ||
+          cfg.cloud_image_file_name != ocfg.cloud_image_file_name ||
+          (
+            cfg.cloud_image_url == ocfg.cloud_image_url &&
+            cfg.cloud_image_checksum == ocfg.cloud_image_checksum &&
+            cfg.cloud_image_checksum_algorithm == ocfg.cloud_image_checksum_algorithm &&
+            cfg.cloud_image_skip_download == ocfg.cloud_image_skip_download &&
+            cfg.cloud_image_overwrite == ocfg.cloud_image_overwrite
+          )
+        )
+      ])
+    ])
+    error_message = "vms entries that share proxmox_node, image_datastore, and cloud_image_file_name must use the same cloud_image_url, checksum, skip, and overwrite settings; identical images are downloaded once."
+  }
 }

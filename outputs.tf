@@ -1,24 +1,17 @@
-output "vm_id" {
-  description = "VM ID."
-  value       = module.vm.vm_id
+output "vms" {
+  description = "Map of VM name to its connection details. Contains every VM managed by this configuration."
+  value = {
+    for name, vm in module.vm : name => {
+      vm_id         = vm.vm_id
+      vm_name       = vm.vm_name
+      vm_fqdn       = vm.vm_fqdn
+      vm_ip_address = vm.vm_ip_address
+      ssh_command   = vm.ssh_command
+    }
+  }
 }
 
-output "vm_name" {
-  description = "VM name."
-  value       = module.vm.vm_name
-}
-
-output "vm_fqdn" {
-  description = "VM FQDN."
-  value       = module.vm.vm_fqdn
-}
-
-output "vm_ip_address" {
-  description = "Configured IPv4 address or DHCP indicator."
-  value       = module.vm.vm_ip_address
-}
-
-output "ssh_command" {
-  description = "Suggested SSH command."
-  value       = module.vm.ssh_command
+output "cloud_image_volume_ids" {
+  description = "Map of image identity (node|datastore|file_name) to its Proxmox volume ID, or null when every VM using it is adopted."
+  value       = local.image_ids
 }

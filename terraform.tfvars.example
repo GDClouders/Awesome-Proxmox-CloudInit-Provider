@@ -1,57 +1,112 @@
+# Provider connection: shared by every VM in this state. A different endpoint or
+# token needs a separate state/directory.
 proxmox_endpoint = "https://172.168.100.10:8006/"
-proxmox_node     = "pve-01"
 
 # Only for self-signed certificates; leave false with a valid CA.
 proxmox_insecure = true
 
-image_datastore = "local"
-vm_datastore    = "local"
+# Prefer TF_VAR_proxmox_api_token instead of writing the token here.
+# proxmox_api_token = "terraform@pve!terraform=SECRET"
 
-# Debian 13 Trixie Generic Cloud
-cloud_image_url       = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
-cloud_image_file_name = "debian-13-genericcloud-amd64.qcow2"
-cloud_image_overwrite = false
-# cloud_image_checksum           = "<hex-hash>"
-# cloud_image_checksum_algorithm = "sha256"
+# Optional Cloud-Init password shared by all VMs (plain text in state).
+# vm_password = "changeme"
 
-vm_id          = 201
-vm_hostname    = "passbolt"
-vm_domain      = "mgmt.gdservice.com"
-vm_description = "Passbolt server on Debian 13, managed by Terraform"
-vm_tags        = ["terraform", "debian"]
+# One entry per VM. Each entry is fully self-contained: node, datastores, image,
+# SSH key, hardware, and network. Entries with the same proxmox_node +
+# image_datastore + cloud_image_file_name share one image download.
+vms = {
+  passbolt = {
+    proxmox_node    = "pve-01"
+    vm_datastore    = "local-lvm" # needs the "images" content type
+    image_datastore = "local"     # needs the "import" content type
 
-vm_machine               = "q35"
-vm_bios                  = "seabios"
-vm_efi_disk_enabled      = false
-vm_operating_system_type = "l26"
+    # Debian 13 Trixie Generic Cloud
+    cloud_image_url       = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+    cloud_image_file_name = "debian-13-genericcloud-amd64.qcow2"
+    cloud_image_overwrite = false
 
-vm_cpu_cores         = 2
-vm_cpu_sockets       = 1
-vm_cpu_type          = "x86-64-v2-AES"
-vm_memory_mb         = 4096
-vm_memory_balloon_mb = 4096
-vm_disk_size_gb      = 40
-vm_disk_interface    = "virtio0"
-vm_disk_cache        = "none"
+    # Reuse an image already present on image_datastore (no download):
+    # cloud_image_skip_download = true
 
-# Leave false until qemu-guest-agent is installed and running in the guest.
-qemu_agent_enabled = false
+    # Verify the download (both or neither):
+    # cloud_image_checksum           = "<hex-hash>"
+    # cloud_image_checksum_algorithm = "sha256"
 
-network_bridge          = "vmbr0"
-network_vlan_id         = 200
-network_model           = "virtio"
-network_firewall_enabled = false
+    vm_id       = 201
+    vm_hostname = "passbolt"
+    vm_domain   = "mgmt.gdservice.com"
 
-vm_ipv4_mode    = "static"
-vm_ipv4_address = "172.168.100.103"
-vm_ipv4_prefix  = 24
-vm_ipv4_gateway = "172.168.100.1"
+    vm_description = "Passbolt server on Debian 13, managed by Terraform"
+    vm_tags        = ["terraform", "debian"]
 
-dns_servers = [
-  "172.168.140.11",
-  "172.168.140.12"
-]
+    vm_machine               = "q35"
+    vm_bios                  = "seabios"
+    vm_efi_disk_enabled      = false
+    vm_operating_system_type = "l26"
 
-vm_username         = "debian"
-# vm_password       = "changeme"
-ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+    vm_cpu_cores         = 2
+    vm_cpu_sockets       = 1
+    vm_cpu_type          = "x86-64-v2-AES"
+    vm_memory_mb         = 4096
+    vm_memory_balloon_mb = 4096
+    vm_disk_size_gb      = 40
+    vm_disk_interface    = "virtio0"
+    vm_disk_cache        = "none"
+
+    # Leave false until qemu-guest-agent is installed and running in the guest.
+    qemu_agent_enabled = false
+
+    network_bridge = "vmbr0"
+    # null unless vmbr0 is VLAN-aware and VLAN 200 is presented tagged to this VM.
+    network_vlan_id          = 200
+    network_model            = "virtio"
+    network_firewall_enabled = false
+
+    vm_ipv4_mode    = "static"
+    vm_ipv4_address = "172.168.100.103"
+    vm_ipv4_prefix  = 24
+    vm_ipv4_gateway = "172.168.100.1"
+
+    dns_servers = [
+      "172.168.140.11",
+      "172.168.140.12"
+    ]
+
+    vm_username = "debian"
+
+    # The file must exist at plan time; alternatively set ssh_public_key with the
+    # key contents.
+    ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+
+    # Adopt a VM that already exists (import it first, see README):
+    # vm_adopt_existing = true
+  }
+
+  # Copy this whole block for another machine. Node, datastores, image, SSH key,
+  # CPU, memory, and network can differ from the entry above.
+  # worker-1 = {
+  #   proxmox_node    = "pve-02"
+  #   vm_datastore    = "local-lvm"
+  #   image_datastore = "local"
+  #
+  #   cloud_image_url       = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+  #   cloud_image_file_name = "debian-13-genericcloud-amd64.qcow2"
+  #
+  #   vm_id       = 202
+  #   vm_hostname = "worker-1"
+  #   vm_domain   = "workers.local"
+  #   vm_tags     = ["terraform", "debian", "worker"]
+  #
+  #   vm_cpu_cores    = 4
+  #   vm_memory_mb    = 4096
+  #   vm_disk_size_gb = 40
+  #
+  #   network_bridge  = "vmbr0"
+  #   vm_ipv4_address = "172.168.100.104"
+  #   vm_ipv4_gateway = "172.168.100.1"
+  #   dns_servers     = ["172.168.140.11", "172.168.140.12"]
+  #
+  #   vm_username         = "debian"
+  #   ssh_public_key_path = "~/.ssh/worker_ed25519.pub"
+  # }
+}

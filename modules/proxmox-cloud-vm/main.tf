@@ -12,26 +12,6 @@ locals {
   )
 }
 
-resource "proxmox_download_file" "cloud_image" {
-  content_type = "import"
-  datastore_id = var.image_datastore
-  node_name    = var.proxmox_node
-
-  url                = var.cloud_image_url
-  file_name          = var.cloud_image_file_name
-  checksum           = var.cloud_image_checksum
-  checksum_algorithm = var.cloud_image_checksum_algorithm
-  overwrite          = var.cloud_image_overwrite
-  upload_timeout     = var.cloud_image_download_timeout
-
-  lifecycle {
-    precondition {
-      condition     = (var.cloud_image_checksum == null) == (var.cloud_image_checksum_algorithm == null)
-      error_message = "cloud_image_checksum and cloud_image_checksum_algorithm must be set together."
-    }
-  }
-}
-
 resource "proxmox_virtual_environment_vm" "this" {
   name        = var.vm_hostname
   description = var.vm_description
@@ -51,6 +31,11 @@ resource "proxmox_virtual_environment_vm" "this" {
     precondition {
       condition     = var.vm_bios != "ovmf" || var.vm_efi_disk_enabled
       error_message = "With vm_bios=ovmf you must set vm_efi_disk_enabled=true."
+    }
+
+    precondition {
+      condition     = var.vm_adopt_existing || var.cloud_image_volume_id != null
+      error_message = "cloud_image_volume_id is required unless vm_adopt_existing=true."
     }
   }
 
@@ -85,7 +70,7 @@ resource "proxmox_virtual_environment_vm" "this" {
 
   disk {
     datastore_id = var.vm_datastore
-    import_from  = proxmox_download_file.cloud_image.id
+    import_from  = var.cloud_image_volume_id
     interface    = var.vm_disk_interface
     size         = var.vm_disk_size_gb
     cache        = var.vm_disk_cache

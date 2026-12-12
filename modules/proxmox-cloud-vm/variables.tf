@@ -2,38 +2,15 @@ variable "proxmox_node" {
   type = string
 }
 
-variable "image_datastore" {
-  type = string
-}
-
-variable "cloud_image_url" {
-  type = string
-}
-
-variable "cloud_image_file_name" {
-  type = string
-}
-
-variable "cloud_image_checksum" {
+variable "cloud_image_volume_id" {
   type     = string
   default  = null
   nullable = true
 }
 
-variable "cloud_image_checksum_algorithm" {
-  type     = string
-  default  = null
-  nullable = true
-}
-
-variable "cloud_image_overwrite" {
+variable "vm_adopt_existing" {
   type    = bool
   default = false
-}
-
-variable "cloud_image_download_timeout" {
-  type    = number
-  default = 1800
 }
 
 variable "vm_datastore" {

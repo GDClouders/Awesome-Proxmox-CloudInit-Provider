@@ -1,0 +1,212 @@
+name: OpenTofu
+
+# Pull requests and pushes only plan. Apply and destroy are manual
+# (workflow_dispatch) and gated by the GitHub environment `staging` / `prod`.
+#
+# Required repository secrets:
+#   PROXMOX_ENDPOINT, PROXMOX_API_TOKEN
+#   STATE_S3_ACCESS_KEY, STATE_S3_SECRET_KEY
+# Required repository variables (optional):
+#   PROXMOX_INSECURE   ("true" only with self-signed certificates)
+#   STATE_S3_REGION    (default us-east-1)
+
+on:
+  pull_request:
+    paths:
+      - "**.tf"
+      - "**.tfvars"
+      - "modules/**"
+      - "envs/**"
+      - ".github/workflows/tofu.yml"
+  push:
+    branches: [main]
+    paths:
+      - "**.tf"
+      - "**.tfvars"
+      - "modules/**"
+      - "envs/**"
+      - ".github/workflows/tofu.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, prod]
+        default: staging
+      action:
+        description: Operation to run
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+      confirmation:
+        description: Type destroy-<environment> to confirm a destroy
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Never run two operations on the same environment at the same time. Do not
+# cancel an in-progress apply: it can be interrupted mid image download.
+concurrency:
+  group: tofu-${{ github.event.inputs.environment || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: resolve target
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.resolve.outputs.environment }}
+      action: ${{ steps.resolve.outputs.action }}
+    steps:
+      - id: resolve
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ENVIRONMENT: ${{ github.event.inputs.environment }}
+          INPUT_ACTION: ${{ github.event.inputs.action }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            environment="$INPUT_ENVIRONMENT"
+            action="$INPUT_ACTION"
+          elif [ "$EVENT" = "pull_request" ]; then
+            environment="staging"
+            action="plan"
+          else
+            environment="prod"
+            action="plan"
+          fi
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+
+  plan:
+    name: plan (${{ needs.setup.outputs.environment }})
+    needs: setup
+    if: needs.setup.outputs.action != 'destroy'
+    # Change this label to your runner. It must reach the Proxmox API endpoint;
+    # GitHub-hosted runners cannot reach a private LAN.
+    runs-on: self-hosted
+    timeout-minutes: 60
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_proxmox_endpoint: ${{ secrets.PROXMOX_ENDPOINT }}
+      TF_VAR_proxmox_api_token: ${{ secrets.PROXMOX_API_TOKEN }}
+      TF_VAR_proxmox_insecure: ${{ vars.PROXMOX_INSECURE || 'false' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.STATE_S3_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.STATE_S3_SECRET_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.STATE_S3_REGION || 'us-east-1' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "1.13.0"
+
+      - name: Check environment var-file
+        run: |
+          test -f "envs/${ENVIRONMENT}/cluster.tfvars" || {
+            echo "Missing envs/${ENVIRONMENT}/cluster.tfvars"
+            echo "Copy envs/${ENVIRONMENT}/cluster.tfvars.example and edit it."
+            exit 1
+          }
+
+      - name: Enable remote state
+        run: cp backend.tf.example backend.tf
+
+      - name: Init
+        run: tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+
+      - name: Format and validate
+        run: |
+          tofu fmt -check -recursive
+          tofu validate
+
+      - name: Plan
+        run: |
+          tofu plan -input=false \
+            -var-file="envs/${ENVIRONMENT}/cluster.tfvars" \
+            -out=tfplan
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ needs.setup.outputs.environment }}
+          path: tfplan
+          retention-days: 3
+
+  apply:
+    name: apply (${{ needs.setup.outputs.environment }})
+    needs: [setup, plan]
+    if: needs.setup.outputs.action == 'apply'
+    runs-on: self-hosted
+    timeout-minutes: 120
+    # Add required reviewers to this environment in the repository settings.
+    environment: ${{ needs.setup.outputs.environment }}
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_proxmox_endpoint: ${{ secrets.PROXMOX_ENDPOINT }}
+      TF_VAR_proxmox_api_token: ${{ secrets.PROXMOX_API_TOKEN }}
+      TF_VAR_proxmox_insecure: ${{ vars.PROXMOX_INSECURE || 'false' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.STATE_S3_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.STATE_S3_SECRET_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.STATE_S3_REGION || 'us-east-1' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "1.13.0"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ needs.setup.outputs.environment }}
+
+      - name: Enable remote state
+        run: cp backend.tf.example backend.tf
+
+      - name: Init
+        run: tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+
+      - name: Apply the reviewed plan
+        run: tofu apply -input=false tfplan
+
+  destroy:
+    name: destroy (${{ needs.setup.outputs.environment }})
+    needs: setup
+    if: >-
+      needs.setup.outputs.action == 'destroy' &&
+      github.event.inputs.confirmation == format('destroy-{0}', needs.setup.outputs.environment)
+    runs-on: self-hosted
+    timeout-minutes: 120
+    environment: ${{ needs.setup.outputs.environment }}
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_proxmox_endpoint: ${{ secrets.PROXMOX_ENDPOINT }}
+      TF_VAR_proxmox_api_token: ${{ secrets.PROXMOX_API_TOKEN }}
+      TF_VAR_proxmox_insecure: ${{ vars.PROXMOX_INSECURE || 'false' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.STATE_S3_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.STATE_S3_SECRET_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.STATE_S3_REGION || 'us-east-1' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "1.13.0"
+
+      - name: Enable remote state
+        run: cp backend.tf.example backend.tf
+
+      - name: Init
+        run: tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+
+      - name: Destroy
+        run: |
+          tofu destroy -input=false -auto-approve \
+            -var-file="envs/${ENVIRONMENT}/cluster.tfvars"

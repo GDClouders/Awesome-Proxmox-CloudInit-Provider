@@ -1,0 +1,152 @@
+# GitLab CI pipeline.
+#
+# Merge requests and the default branch only plan. Apply and destroy are manual
+# jobs gated by protected environments and protected variables.
+#
+# Required CI/CD variables (masked, protected):
+#   PROXMOX_ENDPOINT, PROXMOX_API_TOKEN
+#   STATE_S3_ACCESS_KEY, STATE_S3_SECRET_KEY
+# Optional:
+#   STATE_S3_REGION        (default us-east-1)
+#   TF_VAR_proxmox_insecure = "true"   (only with self-signed certificates)
+#
+# State backend: S3/MinIO through ci/backend-<env>.hcl.
+# To use GitLab-managed state instead, see CI-CD.md and switch the init step to
+# the HTTP backend (TF_HTTP_* variables, backend "http" {}).
+
+stages: [validate, plan, apply, destroy]
+
+default:
+  image:
+    name: ghcr.io/opentofu/opentofu:1.13.0
+    entrypoint: [""]
+
+variables:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  AWS_DEFAULT_REGION: "us-east-1"
+  TF_VAR_proxmox_endpoint: "$PROXMOX_ENDPOINT"
+  TF_VAR_proxmox_api_token: "$PROXMOX_API_TOKEN"
+  AWS_ACCESS_KEY_ID: "$STATE_S3_ACCESS_KEY"
+  AWS_SECRET_ACCESS_KEY: "$STATE_S3_SECRET_KEY"
+
+# No backend, no credentials: safe on every merge request.
+validate:
+  stage: validate
+  script:
+    - tofu init -input=false -backend=false
+    - tofu fmt -check -recursive
+    - tofu validate
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+.tofu:
+  before_script:
+    - test -n "$TF_VARFILE" || { echo "TF_VARFILE is not set"; exit 1; }
+    - test -f "$TF_VARFILE" || {
+        echo "Missing $TF_VARFILE";
+        echo "Copy ${TF_VARFILE}.example and edit it.";
+        exit 1;
+      }
+    - cp backend.tf.example backend.tf # remote state, as in CI-CD.md
+  cache: {}
+
+plan:staging:
+  extends: .tofu
+  stage: plan
+  resource_group: proxmox-staging
+  interruptible: true
+  variables:
+    ENVIRONMENT: staging
+    TF_VARFILE: envs/staging/cluster.tfvars
+  script:
+    - tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+    - tofu plan -input=false -var-file="$TF_VARFILE" -out=tfplan
+  artifacts:
+    paths: [tfplan]
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+plan:prod:
+  extends: .tofu
+  stage: plan
+  resource_group: proxmox-prod
+  interruptible: true
+  variables:
+    ENVIRONMENT: prod
+    TF_VARFILE: envs/prod/cluster.tfvars
+  script:
+    - tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+    - tofu plan -input=false -var-file="$TF_VARFILE" -out=tfplan
+  artifacts:
+    paths: [tfplan]
+    expire_in: 1 day
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+apply:staging:
+  extends: .tofu
+  stage: apply
+  needs: [plan:staging]
+  resource_group: proxmox-staging
+  interruptible: false
+  environment:
+    name: staging
+  variables:
+    ENVIRONMENT: staging
+    TF_VARFILE: envs/staging/cluster.tfvars
+  script:
+    - tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+    - tofu apply -input=false tfplan
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+      allow_failure: true
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+      allow_failure: true
+
+apply:prod:
+  extends: .tofu
+  stage: apply
+  needs: [plan:prod]
+  resource_group: proxmox-prod
+  interruptible: false
+  environment:
+    name: prod
+  variables:
+    ENVIRONMENT: prod
+    TF_VARFILE: envs/prod/cluster.tfvars
+  script:
+    - tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+    - tofu apply -input=false tfplan
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true
+
+# Manual, web-triggered only, and requires CONFIRM_DESTROY=destroy-<env>.
+destroy:prod:
+  extends: .tofu
+  stage: destroy
+  resource_group: proxmox-prod
+  interruptible: false
+  environment:
+    name: prod
+  variables:
+    ENVIRONMENT: prod
+    TF_VARFILE: envs/prod/cluster.tfvars
+  script:
+    - test "$CONFIRM_DESTROY" = "destroy-${ENVIRONMENT}" || {
+        echo "Set CONFIRM_DESTROY=destroy-${ENVIRONMENT} to confirm";
+        exit 1;
+      }
+    - tofu init -input=false -backend-config="ci/backend-${ENVIRONMENT}.hcl"
+    - tofu destroy -input=false -auto-approve -var-file="$TF_VARFILE"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+      allow_failure: true

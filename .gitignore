@@ -8,9 +8,15 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
-.terraform.lock.hcl
+
+# Generated from backend.tf.example to enable remote state; see CI-CD.md.
+backend.tf
 
 # Rimuovere questa riga solo se il file non contiene dati riservati.
 terraform.tfvars
 *.auto.tfvars
 AGENTS*
+
+# Real environment var-files are copied from the .example files and may hold
+# hostnames, IPs and SSH keys: keep them local. CI paths are envs/<env>/cluster.tfvars.
+envs/*/cluster.tfvars

@@ -1,0 +1,15 @@
+terraform {
+  # Partial S3-compatible backend, kept as an example so a fresh clone still
+  # works with local state. Enable remote state with:
+  #
+  #   cp backend.tf.example backend.tf
+  #   tofu init -backend-config=ci/backend-prod.hcl
+  #
+  # `backend.tf` is gitignored. CI copies this file before `init`, so pipelines
+  # always use remote, locked, versioned state.
+  #
+  # Local state and a configured backend cannot be mixed: after switching to
+  # remote state, always init with the same -backend-config before planning.
+  # See CI-CD.md for locking, encryption, and migration.
+  backend "s3" {}
+}

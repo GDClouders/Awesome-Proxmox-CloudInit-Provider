@@ -1,0 +1,50 @@
+# Production environment. Copy to envs/prod/cluster.tfvars (gitignored) and edit.
+#
+# Only the `vms` map lives here: the endpoint and token come from the
+# environment (TF_VAR_proxmox_endpoint / TF_VAR_proxmox_api_token) so they are
+# never committed.
+#
+# CI references this path directly:
+#   tofu plan -var-file=envs/prod/cluster.tfvars
+#
+# Public SSH keys are not secrets: set `ssh_public_key` in CI instead of
+# `ssh_public_key_path`, because the path is read at plan time and does not
+# exist on a runner.
+
+vms = {
+  passbolt = {
+    proxmox_node    = "pve-01"
+    vm_datastore    = "local-lvm" # needs the "images" content type
+    image_datastore = "local"     # needs the "import" content type
+
+    cloud_image_url              = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+    cloud_image_file_name        = "debian-13-genericcloud-amd64.qcow2"
+    cloud_image_download_timeout = 3600
+    # Pin a versioned URL and a checksum in production; "latest" cannot drift-detect.
+    # cloud_image_checksum           = "<hex-hash>"
+    # cloud_image_checksum_algorithm = "sha256"
+
+    vm_id       = 201
+    vm_hostname = "passbolt"
+    vm_domain   = "example.internal"
+
+    vm_description = "Passbolt, managed by OpenTofu"
+    vm_tags        = ["terraform", "debian"]
+
+    vm_cpu_cores         = 2
+    vm_memory_mb         = 4096
+    vm_memory_balloon_mb = 4096
+    vm_disk_size_gb      = 40
+    vm_disk_interface    = "virtio0"
+
+    network_bridge  = "vmbr0"
+    vm_ipv4_mode    = "static"
+    vm_ipv4_address = "192.168.122.100"
+    vm_ipv4_prefix  = 24
+    vm_ipv4_gateway = "192.168.122.1"
+    dns_servers     = ["192.168.122.1"]
+
+    vm_username    = "debian"
+    ssh_public_key = "ssh-ed25519 AAAA... replace-with-your-public-key"
+  }
+}

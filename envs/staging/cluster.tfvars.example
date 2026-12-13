@@ -1,0 +1,42 @@
+# Staging environment. Copy to envs/staging/cluster.tfvars (gitignored) and edit.
+#
+# Only the `vms` map lives here: the endpoint and token come from the
+# environment (TF_VAR_proxmox_endpoint / TF_VAR_proxmox_api_token) so they are
+# never committed.
+#
+# Keep staging small and disposable: it is the place where plans are applied
+# automatically or after a light review.
+
+vms = {
+  staging-1 = {
+    proxmox_node    = "pve-01"
+    vm_datastore    = "local-lvm"
+    image_datastore = "local"
+
+    cloud_image_url              = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+    cloud_image_file_name        = "staging-debian-13.qcow2"
+    cloud_image_download_timeout = 3600
+
+    vm_id       = 900
+    vm_hostname = "staging-1"
+    vm_domain   = "staging.internal"
+
+    vm_description = "Staging VM, managed by OpenTofu"
+    vm_tags        = ["terraform", "staging"]
+
+    vm_cpu_cores         = 2
+    vm_memory_mb         = 2048
+    vm_memory_balloon_mb = 0
+    vm_disk_size_gb      = 10
+
+    network_bridge  = "vmbr0"
+    vm_ipv4_mode    = "static"
+    vm_ipv4_address = "192.168.122.240"
+    vm_ipv4_prefix  = 24
+    vm_ipv4_gateway = "192.168.122.1"
+    dns_servers     = ["192.168.122.1"]
+
+    vm_username    = "debian"
+    ssh_public_key = "ssh-ed25519 AAAA... replace-with-your-public-key"
+  }
+}

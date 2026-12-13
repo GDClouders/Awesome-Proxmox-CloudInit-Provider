@@ -101,6 +101,18 @@ export TF_VAR_proxmox_api_token='terraform@pve!terraform=SECRET_TOKEN'
 With a self-signed TLS certificate, set `proxmox_insecure = true`; the default
 `false` verifies the certificate.
 
+State is local by default. To use the remote backend that CI expects, copy the
+example backend and initialize with an environment config:
+
+```bash
+cp backend.tf.example backend.tf
+tofu init -backend-config=ci/backend-prod.hcl
+```
+
+`backend.tf` is gitignored, so a fresh clone keeps working with local state.
+Remote state (versioned, encrypted, locked) is what a pipeline needs; see
+`CI-CD.md` for the backend files, credentials, and migration.
+
 Every entry reads its SSH key at plan time. Check that each configured file exists:
 
 ```bash
@@ -125,12 +137,20 @@ still usable from the Proxmox console, not over SSH.
 ## Running
 
 ```bash
-terraform init
-terraform fmt -recursive
-terraform validate
-terraform plan -out=.tfplan
-terraform apply .tfplan
+# local state (lab): no backend.tf present
+tofu init
+
+# or, after `cp backend.tf.example backend.tf`, remote state shared with CI
+# tofu init -backend-config=ci/backend-prod.hcl
+
+tofu fmt -recursive
+tofu validate
+tofu plan -out=.tfplan
+tofu apply .tfplan
 ```
+
+Locally the plan reads `terraform.tfvars`; for a specific environment pass
+`-var-file=envs/<env>/cluster.tfvars` (see `CI-CD.md`).
 
 ## Multiple machines
 
@@ -329,6 +349,24 @@ sudo systemctl enable --now qemu-guest-agent
 
 set `qemu_agent_enabled = true` in that VM's entry.
 
+## CI/CD
+
+The project runs unchanged in a pipeline; state, secrets, and environment values
+move out of the checkout:
+
+- `backend.tf.example`, copied to the gitignored `backend.tf`, plus
+  `ci/backend-<env>.hcl`: remote S3/MinIO state with locking, encryption, and
+  versioning. GitLab-managed state over HTTP is documented too.
+- `envs/<env>/cluster.tfvars.example`: per-environment `vms` maps (copy to the
+  gitignored `cluster.tfvars`). Endpoint, token, and password come from CI
+  secrets as `TF_VAR_*`.
+- `.github/workflows/tofu.yml` and `.gitlab-ci.yml`: plan on pull/merge requests,
+  apply and destroy only through manual, approved jobs.
+- `.terraform.lock.hcl` is committed so runners use the same provider version.
+
+Full details, including API token privileges, the plan-time SSH key read, shared
+import datastores, and first-run steps: [CI-CD.md](CI-CD.md).
+
 ## Safety and limitations
 
 What is enforced:
@@ -351,9 +389,11 @@ What to keep in mind:
 - Every state downloads its own copy of an image. Identical entries inside one
   state share one download, but two states on the same node/datastore still
   download it twice unless one uses `cloud_image_skip_download`.
-- State is local and unencrypted. `vm_password` is stored in plaintext in
-  `terraform.tfstate`; `proxmox_api_token` is supplied via environment. Protect and
-  back up the state, and prefer a remote backend with locking beyond a lab.
+- State is not committed and holds secrets. `vm_password` is stored in plaintext
+  in `terraform.tfstate`; `proxmox_api_token` is supplied via environment. Beyond
+  a lab use the remote backend in `backend.tf` + `ci/backend-<env>.hcl`
+  (versioned, encrypted, locked): local state cannot be shared safely.
+  See [CI-CD.md](CI-CD.md).
 - `cloud_image_skip_download` trusts the file name: no checksum or size check.
 - Adopting every VM on a state that owns the image deletes that image resource on
   apply; remove it from state first if the file must stay.

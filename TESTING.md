@@ -358,17 +358,32 @@ tofu plan -var-file=/tmp/two-vms.tfvars
 ```
 
 The map key is the state address, so without a state move the plan destroys
-`module.vm["test-2"]` and creates `module.vm["web"]`. Do not apply that plan:
-the replacement reuses `vm_id = 301` while Proxmox may still have the old
-instance, so the first apply can fail with `VM 301 already exists`, and a retry
-can boot a misconfigured guest. Move the state address instead:
+`module.vm["test-2"]` and creates `module.vm["web"]`. Applying it **recreates**
+the VM from the image: disk data is lost and the guest gets a new MAC address.
+
+If recreating is acceptable, the apply works. Depending on timing, the first
+apply may fail because Proxmox still holds the old VMID right after the destroy:
+
+```
+Error: VM create
+#1: error creating VM: the requested resource already exists
+received an HTTP 500 response - Reason: VM 301 already exists on node
+```
+
+In three repeated lab runs this happened every time; running `tofu apply` again
+completed the create, and the recreated guest booted normally with the correct
+hostname, IP, and `cloud-init status: done`. A retry is safe.
+
+If you want to keep the existing VM and its data, move the state address
+instead:
 
 ```bash
 tofu state mv 'module.vm["test-2"].proxmox_virtual_environment_vm.this' \
               'module.vm["web"].proxmox_virtual_environment_vm.this'
 
-tofu plan  -var-file=/tmp/two-vms.tfvars   # outputs change; no VM action
-tofu apply -var-file=/tmp/two-vms.tfvars
+tofu plan  -var-file=/tmp/two-vms.tfvars   # outputs change although no VM action
+tofu apply -var-file=/tmp/two-vms.tfvars   # persists the new output key
+tofu plan  -var-file=/tmp/two-vms.tfvars   # now: No changes
 
 tofu state list | grep 'module.vm'          # keys: ["test-1"], ["web"]
 tofu output -json vms | jq -r 'keys[]'      # test-1, web
@@ -376,6 +391,11 @@ ssh -i /tmp/test-key -o StrictHostKeyChecking=no \
   -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.231 'hostname --fqdn'   # test-2.test.local (guest unchanged)
 ```
+
+The first plan after the move only rewrites the `vms` output key; `tofu apply`
+persists it, and the next plan reports `No changes`. Repeating the same
+`state mv` afterwards fails with `does not match anything in the current
+state`, which is expected.
 
 ### 3.4 Scale down
 
@@ -411,7 +431,7 @@ tofu state list | grep proxmox_download_file
 # only ...|test-debian13-b.qcow2 remains
 ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
   -o UserKnownHostsFile=/dev/null \
-  debian@192.168.122.230 'true'   # VM still up, data preserved
+  debian@192.168.122.230 'true; echo exit=$?'   # VM still up, data preserved
 ```
 
 Expected: the old image resource and file are destroyed and the new one is

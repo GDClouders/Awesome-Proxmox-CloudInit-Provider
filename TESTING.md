@@ -37,24 +37,41 @@ tofu validate
 
 Expected: `init` succeeds, `fmt` exits `0`, `validate` prints `Success!`.
 
-### 0.2 Back up the real state and set the token
+If you created `backend.tf` for remote state, initialize with
+`tofu init -backend-config=ci/backend-<env>.hcl` instead; these lab tests assume
+the default local state. Never run two `tofu` commands at the same time.
+
+### 0.2 Back up the real state and prepare the SSH key
 
 ```bash
 [ -f terraform.tfstate ] && cp terraform.tfstate /tmp/terraform.tfstate.backup
-export TF_VAR_proxmox_api_token='...'
+
+# The test var-file below uses this key; create it if it does not exist.
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
 test -f ~/.ssh/id_ed25519.pub && echo "SSH key ok"
 ```
 
-Use a key that exists on this machine. If it does not, set `ssh_public_key` in the
-test entry instead of `ssh_public_key_path`.
+Use a key that exists on this machine. If you prefer another key, set
+`ssh_public_key_path` in the test entry to its public key, or set
+`ssh_public_key` to the key material instead.
+
+Only needed if the token is not already in `terraform.tfvars` (for example in CI):
+
+```bash
+export TF_VAR_proxmox_api_token='user@realm!tokenid=secret'
+```
 
 ### 0.3 Create an isolated workspace
 
 ```bash
 tofu workspace select test 2>/dev/null || tofu workspace new test
 tofu workspace show        # must print: test
-tofu state list            # should be empty in a fresh workspace
+tofu state list            # fresh workspace: "No state file was found"
 ```
+
+A workspace has no state file until the first apply, so `tofu state list`
+reports `No state file was found` instead of printing an empty list. That is the
+expected empty state.
 
 ### 0.4 Create the base test var-file
 
@@ -134,7 +151,7 @@ tofu plan -var-file=/tmp/test.tfvars -detailed-exitcode
 | Pending changes | change a tag, then `tofu plan -var-file=/tmp/test.tfvars -detailed-exitcode` | exit code `2` |
 | Outputs | `tofu output vms` and `tofu output cloud_image_volume_ids` | populated maps |
 | Read-only token | use a token without write permissions | apply fails with `403` |
-| Wrong endpoint | set an unreachable `proxmox_endpoint` | plan fails |
+| Wrong endpoint | set an unreachable `proxmox_endpoint` while a VM is in state | plan fails during refresh; with an empty state the plan succeeds without contacting Proxmox |
 
 ## 2. Single VM
 
@@ -164,13 +181,19 @@ ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     hostname --fqdn
     ip -4 address
     ip route
-    cat /etc/resolv.conf
+    resolvectl dns
     sudo -n true && echo sudo-ok
   '
 ```
 
 Expected: `cloud-init status: done`, `test-1.test.local`, the configured IP,
-default route, DNS servers, and passwordless sudo.
+default route, DNS server `192.168.122.1`, and passwordless sudo. Do not read
+`/etc/resolv.conf` on these images: it points at the `127.0.0.53`
+systemd-resolved stub, so `resolvectl dns` is what shows the configured server.
+
+Reuse the retry loop after every fresh apply: `tofu apply` returns when Proxmox
+has created the VM, not when the guest has finished booting, so the first SSH
+attempt can be refused.
 
 ### 2.3 Check idempotency
 
@@ -201,14 +224,18 @@ Expected: `0 to add, 1 to change, 0 to destroy` (no replacement).
 
 ```bash
 ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.230 'sudo reboot' || true
 sleep 30
 ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.230 'hostname --fqdn; ip -4 address'
 ```
 
-Expected: hostname/IP remain, and Cloud-Init does not reapply the initial
-configuration.
+Expected: the VM comes back with the same IP. On boot the guest reads the
+current Cloud-Init drive, so the FQDN now reflects the domain from the last
+apply (`test-1.changed.local` after 2.4). User and SSH-key changes are still
+applied only on first boot and are not re-applied by a reboot.
 
 ### 2.6 Destroy
 
@@ -274,9 +301,11 @@ Expected: **one** image resource for the two VMs. Both entries use the same
 Verify hardware and SSH access:
 
 ```bash
-ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no debian@192.168.122.230 \
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null debian@192.168.122.230 \
   'nproc; free -m | head -2; hostname'
-ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no debian@192.168.122.231 \
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null debian@192.168.122.231 \
   'nproc; free -m | head -2; hostname'
 ```
 
@@ -291,6 +320,7 @@ keys:
 tofu destroy -var-file=/tmp/two-vms.tfvars
 
 # create a second key
+rm -f /tmp/test-key /tmp/test-key.pub
 ssh-keygen -q -t ed25519 -N '' -f /tmp/test-key
 
 # replace the key path inside the test-2 block only (not in test-1)
@@ -305,14 +335,17 @@ Confirm that each key reaches only its own VM:
 ```bash
 # original key must fail on test-2
 ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=5 \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.231 'true' ; echo "exit=$?  (expected non-zero)"
 
 # second key must work on test-2
 ssh -i /tmp/test-key -o BatchMode=yes -o ConnectTimeout=5 \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.231 'echo key2-ok'
 
 # second key must fail on test-1
 ssh -i /tmp/test-key -o BatchMode=yes -o ConnectTimeout=5 \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.230 'true' ; echo "exit=$?  (expected non-zero)"
 ```
 
@@ -321,16 +354,28 @@ To test the map key vs. guest hostname, change **only** the map key `test-2` to
 
 ```bash
 $EDITOR /tmp/two-vms.tfvars        # test-2 = {  ->  web = {
-tofu plan  -var-file=/tmp/two-vms.tfvars
+tofu plan -var-file=/tmp/two-vms.tfvars
+```
+
+The map key is the state address, so without a state move the plan destroys
+`module.vm["test-2"]` and creates `module.vm["web"]`. Do not apply that plan:
+the replacement reuses `vm_id = 301` while Proxmox may still have the old
+instance, so the first apply can fail with `VM 301 already exists`, and a retry
+can boot a misconfigured guest. Move the state address instead:
+
+```bash
+tofu state mv 'module.vm["test-2"].proxmox_virtual_environment_vm.this' \
+              'module.vm["web"].proxmox_virtual_environment_vm.this'
+
+tofu plan  -var-file=/tmp/two-vms.tfvars   # outputs change; no VM action
 tofu apply -var-file=/tmp/two-vms.tfvars
 
 tofu state list | grep 'module.vm'          # keys: ["test-1"], ["web"]
 tofu output -json vms | jq -r 'keys[]'      # test-1, web
-ssh -i /tmp/test-key debian@192.168.122.231 'hostname --fqdn'   # test-2.test.local
+ssh -i /tmp/test-key -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null \
+  debian@192.168.122.231 'hostname --fqdn'   # test-2.test.local (guest unchanged)
 ```
-
-Changing the map key renames the state address, so the plan destroys the old
-instance and creates a new one.
 
 ### 3.4 Scale down
 
@@ -341,7 +386,9 @@ $EDITOR /tmp/one-vm-left.tfvars   # remove the test-2 block
 tofu plan  -var-file=/tmp/one-vm-left.tfvars
 tofu apply -var-file=/tmp/one-vm-left.tfvars
 
-ssh -i ~/.ssh/id_ed25519 debian@192.168.122.230 'echo test-1-still-up'
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null \
+  debian@192.168.122.230 'echo test-1-still-up'
 ```
 
 Expected: only `test-2` is destroyed; the image remains because `test-1` still
@@ -362,11 +409,15 @@ tofu apply -var-file=/tmp/other-image.tfvars
 
 tofu state list | grep proxmox_download_file
 # only ...|test-debian13-b.qcow2 remains
-ssh -i ~/.ssh/id_ed25519 debian@192.168.122.230 'true'   # VM was re-imported
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null \
+  debian@192.168.122.230 'true'   # VM still up, data preserved
 ```
 
-Expected: the old image resource and file are destroyed, the VM disk keeps its
-data only if it was not re-imported; a changed image identity recreates the VM.
+Expected: the old image resource and file are destroyed and the new one is
+downloaded. The VM is updated in place, not recreated: `cloud_image_volume_id`
+is only used when the VM is created, so the existing disk and its data stay
+intact. A marker file created before the change still exists afterwards.
 
 ### 3.5 Destroy
 
@@ -502,7 +553,10 @@ tofu plan  -var-file=/tmp/skip.tfvars
 tofu apply -var-file=/tmp/skip.tfvars
 ```
 
-Expected: no download resource; the VM is created from the existing file.
+Expected: no `proxmox_download_file` resource is added. Because the VM from 5.2
+is still in state, the plan is a no-op; the existing file is only looked up with
+the `proxmox_file` data source. Starting from an empty VM state, the same setup
+creates the VM from a file that Terraform does not manage.
 
 ### 5.4 Skip with a missing file
 
@@ -525,13 +579,17 @@ $EDITOR /tmp/skip-overwrite.tfvars
 tofu plan -var-file=/tmp/skip-overwrite.tfvars
 ```
 
-Expected: validation error; the two options are mutually exclusive.
+Expected: **no error**. With `cloud_image_skip_download = true` no download
+resource is created, so `cloud_image_overwrite` has no effect and the plan is a
+no-op. The two options are not mutually exclusive; `overwrite` only matters when
+the image is actually downloaded.
 
 ### 5.6 Overwrite an existing file
 
 Continue from 5.2/5.3 (file exists, image not in state). Overwriting only applies
 to an unmanaged file: with the image already in state, `overwrite` alone does not
-replace it (it enables the size-change checks described in 5.8).
+replace it (the provider only uses it to detect a size change of the managed
+file).
 
 ```bash
 cp /tmp/test.tfvars /tmp/overwrite.tfvars
@@ -553,16 +611,24 @@ resource is back in state. This is destructive for that file.
 tofu apply -var-file=/tmp/test.tfvars
 ```
 
-Then delete `test-debian13.qcow2` from the `local` datastore in the Proxmox UI
-(or with `pvesh delete /nodes/pve-01/storage/local/content/local:import/test-debian13.qcow2`
-on the node), then:
+Then delete `test-debian13.qcow2` from the `local` datastore in the Proxmox UI,
+or call the API directly (the volume ID must be URL-encoded):
+
+```bash
+curl -sk -X DELETE \
+  -H "Authorization: PVEAPIToken=<token>" \
+  "https://<endpoint>:8006/api2/json/nodes/pve-01/storage/local/content/local%3Aimport%2Ftest-debian13.qcow2"
+```
+
+Then:
 
 ```bash
 tofu plan  -var-file=/tmp/test.tfvars
 tofu apply -var-file=/tmp/test.tfvars
 ```
 
-Expected: only the image is re-created; the running VM disk is not damaged.
+Expected: the image is re-created. The VM may show an in-place update but is not
+replaced, keeps running, and its disk is not damaged.
 
 ### 5.8 Checksum tests
 
@@ -709,8 +775,8 @@ Each case must fail at plan time with a clear error.
 | Only `cloud_image_checksum` or only the algorithm | "set together" error |
 | Same image identity with different URL/checksum/skip/overwrite | shared-image consistency error |
 | `ssh_public_key_path = "/nonexistent"` with `ssh_public_key = null` | plan fails reading the key |
-| `vm_disk_size_gb = 1` | creation fails (smaller than the image) |
-| `vm_datastore = "local"` | apply fails (no `images` content type) |
+| `vm_disk_size_gb = 1` | creation fails with `shrinking disks is not supported` (smaller than the image) |
+| `vm_datastore = "local"` | apply fails with `storage 'local' does not support vm images` (no `images` content type) |
 | Wrong VLAN on a flat bridge | VM loses network (optional, needs console) |
 
 Example for duplicate IDs: duplicate the `test-1` block as `test-2`, change the
@@ -748,7 +814,8 @@ $EDITOR /tmp/distro.tfvars
 tofu plan  -var-file=/tmp/distro.tfvars
 tofu apply -var-file=/tmp/distro.tfvars
 
-ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no <user>@192.168.122.230 '
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null <user>@192.168.122.230 '
   grep PRETTY_NAME /etc/os-release
   cloud-init status --wait
   hostname --fqdn
@@ -837,10 +904,15 @@ The base file sets `vm_password = null`.
 ```bash
 tofu apply -var-file=/tmp/test.tfvars
 ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+  -o BatchMode=yes -o NumberOfPasswordPrompts=0 \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   debian@192.168.122.230 'true'
 ```
 
-Expected: password authentication is rejected.
+Expected: `Permission denied (publickey)`. Debian 13 does not ship a Cloud-Init
+SSH drop-in at all: `/etc/ssh/sshd_config` itself contains
+`PasswordAuthentication no`. `BatchMode` keeps the test non-interactive; without
+it SSH would wait at a password prompt.
 
 ### 9.2 Password access behavior per image
 
@@ -851,16 +923,20 @@ $EDITOR /tmp/password.tfvars
 #   vm_password = "changeme"
 ```
 
-Create a **fresh** VM (Cloud-Init applies the password only on first boot):
+Create a **fresh** VM (Cloud-Init applies the password only on first boot), so
+destroy the VM created in 9.1 first:
 
 ```bash
+tofu destroy -var-file=/tmp/test.tfvars
 tofu apply -var-file=/tmp/password.tfvars
 ```
 
-Check the effective SSH configuration:
+Check the effective SSH configuration (use the image's user: `debian`,
+`almalinux`, `ubuntu`, or `opensuse`):
 
 ```bash
-ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no debian@192.168.122.230 '
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
+  -o UserKnownHostsFile=/dev/null debian@192.168.122.230 '
   sudo sshd -T | grep -i "^passwordauthentication"
   sudo cat /etc/ssh/sshd_config.d/50-cloud-init.conf 2>/dev/null || echo absent
 '
@@ -868,15 +944,21 @@ ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no debian@192.168.122.230 '
 
 Expected:
 
+- Debian: `passwordauthentication no`; the drop-in is absent and
+  `/etc/ssh/sshd_config` contains `PasswordAuthentication no`. Password login
+  fails even with `vm_password` set.
 - AlmaLinux: `passwordauthentication no`, `50-cloud-init.conf` contains
   `PasswordAuthentication no`.
 - Ubuntu: `passwordauthentication no`; the drop-in may be absent.
 - openSUSE: `passwordauthentication yes`; password login succeeds.
 
-Test password login:
+Test password login with the user of the image you are testing (`opensuse` on an
+openSUSE VM, `debian` on the Debian VM). This one is interactive, so do not use
+`BatchMode`:
 
 ```bash
 ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   opensuse@192.168.122.230
 ```
 
@@ -925,20 +1007,37 @@ tofu output -json vms > /tmp/vms.json
 jq -r 'to_entries[] | "\(.key) ansible_host=\(.value.vm_ip_address)"' \
   /tmp/vms.json > /tmp/inventory.ini
 
-printf '\n[all:vars]\nansible_user=debian\nansible_ssh_private_key_file=~/.ssh/id_ed25519\n' \
+printf '\n[all:vars]\nansible_user=debian\nansible_ssh_private_key_file=~/.ssh/id_ed25519\nansible_ssh_common_args=-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\n' \
   >> /tmp/inventory.ini
 
 cat /tmp/inventory.ini
 ```
+
+Use the private key that matches the `ssh_public_key_path` in the var-file.
+`ansible_ssh_common_args` avoids stale host-key failures after a VM is recreated.
 
 ### 10.3 Test Ansible
 
 ```bash
 ansible -i /tmp/inventory.ini all -m ping
 
-ansible-playbook -i /tmp/inventory.ini site.yml
-ansible-playbook -i /tmp/inventory.ini site.yml   # must be idempotent
+# The repository has no playbook; create a minimal one for the smoke test.
+cat > /tmp/site.yml <<'EOF'
+- name: smoke test
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: ping
+      ansible.builtin.ping:
+EOF
+
+ansible-playbook -i /tmp/inventory.ini /tmp/site.yml
+ansible-playbook -i /tmp/inventory.ini /tmp/site.yml   # must be idempotent
 ```
+
+If a VM was recreated its host key changed; `ansible_ssh_common_args` from 10.2
+already handles that, otherwise prefix the commands with
+`ANSIBLE_HOST_KEY_CHECKING=False`.
 
 For different users per VM, set `ansible_user` per host instead of in
 `[all:vars]`.
@@ -1030,8 +1129,9 @@ tofu apply -var-file=/tmp/test.tfvars
 tofu plan -var-file=/tmp/test.tfvars
 ```
 
-Expected: the second command waits for the lock or fails with a lock message. Do
-not force-unlock while an apply is running.
+Expected: the second command waits for the lock or fails with
+`Error acquiring the state lock` (in this lab it failed immediately). Do not
+force-unlock while an apply is running.
 
 ### 12.3 Apply/destroy cycles
 
@@ -1051,7 +1151,8 @@ tofu plan  -var-file=/tmp/test.tfvars
 tofu apply -var-file=/tmp/test.tfvars
 ```
 
-Expected: only the image is re-created; the VM keeps running.
+Expected: the image is re-created (the VM may show an in-place update) and the
+VM keeps running.
 
 ### 12.5 Provider upgrade
 
@@ -1062,12 +1163,15 @@ tofu plan -var-file=/tmp/test.tfvars
 
 ## 13. Cleanup
 
+Use the var-file from the last apply (for example `/tmp/password.tfvars` if you
+ran 9.2 last; `/tmp/test.tfvars` works after 10.1):
+
 ```bash
 tofu destroy -var-file=/tmp/test.tfvars -auto-approve
 
 # back to the real state
 tofu workspace select default
-tofu state list
+tofu state list        # "No state file was found" is normal if never applied
 
 # remove the test workspace
 tofu workspace delete test

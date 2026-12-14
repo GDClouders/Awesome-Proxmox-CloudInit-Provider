@@ -414,10 +414,24 @@ ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no \
 Expected: only `test-2` is destroyed; the image remains because `test-1` still
 uses it.
 
-Now remove the **last** user of the shared image while the workspace still has a
-VM. `vms = {}` is rejected by validation, so switch the remaining entry to a
-different image file name. The old image loses its last user and is deleted, the
-new one is downloaded:
+Changing one entry's `cloud_image_file_name` while another entry still references
+the old file is safe: the plan creates the new image and updates only that VM in
+place, and the old image stays in state and on storage. Verified with two VMs
+sharing `test-share.qcow2`: changing `test-1` to `test-share-b.qcow2` gave
+`1 to add, 1 to change, 0 to destroy`; both guests kept their machine-id and
+`test-2` was untouched.
+
+Image sharing and deletion are scoped to **one state/workspace**, because the
+code only sees that state's `vms` map. Do not let another state/workspace use a
+file that this state manages: when this state removes its last reference, it
+deletes the file, and the other state then fails on refresh with
+`File '...' with content type 'import' not found in datastore 'local'`. Using
+`cloud_image_skip_download` in the other state does not protect the file.
+
+Now remove the **last** user of the shared image in this state while the
+workspace still has a VM. `vms = {}` is rejected by validation, so switch the
+remaining entry to a different image file name. The old image loses its last
+user in this state and is deleted, the new one is downloaded:
 
 ```bash
 cp /tmp/one-vm-left.tfvars /tmp/other-image.tfvars
